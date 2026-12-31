@@ -65,7 +65,7 @@ export const syncRaceResultsAndScore = action({
 
       try {
         const syncResult = await ctx.runAction(
-          api.actions.f1Connect.updateRaceResultsFromF1Connect,
+          internal.actions.f1Connect.updateRaceResultsFromF1Connect,
           {
             raceId: args.raceId,
           }
@@ -160,137 +160,81 @@ export const syncRaceResultsAndScore = action({
 });
 
 /**
- * Internal action called by scheduled function
- * Checks for completed races without results and syncs them
- * Also recalculates scores for races with existing results to ensure they're up to date
+ * Cron entry point (see crons.js). Fetches and scores races that finished in
+ * the last week and have no results yet. An older race that is still missing
+ * results needs a manual sync from the room.
  */
 export const syncCompletedRaces = internalAction({
   args: {},
   handler: async (ctx) => {
-    // Get all completed races without results
-    const completedRaces = await ctx.runQuery(
-      api.queries.races.getCompletedRacesWithoutResults,
+    const races = await ctx.runQuery(
+      internal.queries.races.getRecentlyFinishedRaces,
       {}
     );
 
-    // Get all completed races with results (to recalculate scores)
-    const racesWithResults = await ctx.runQuery(
-      api.queries.races.getCompletedRacesWithResults,
-      {}
-    );
+    let racesSynced = 0;
+    const errors: string[] = [];
 
-    const results = {
-      racesProcessed: 0,
-      racesSynced: 0,
-      /** Races that have no results yet but are inside the post-race API cooldown window */
-      racesSkippedCooldown: 0,
-      scoresRecalculated: 0,
-      errors: [] as string[],
-    };
+    for (const race of races) {
+      if (race.hasResults) continue;
+      // Wait until 3h after the start (about 2h of racing plus 1h for the
+      // results to be published).
+      if (Date.now() < race.date + 3 * 60 * 60 * 1000) continue;
 
-    // Process races without results first
-    for (const race of completedRaces) {
       try {
-        // Wait until ~3h after scheduled start (assume ~2h race + 1h for results API).
-        // Otherwise f1api.dev often returns empty/404 right after the flag.
-        const raceEndTime = race.date + 2 * 60 * 60 * 1000;
-        const now = Date.now();
-        if (now < raceEndTime + 60 * 60 * 1000) {
-          results.racesSkippedCooldown++;
-          continue;
-        }
-
-        const syncResult = await ctx.runAction(
+        const result = await ctx.runAction(
           api.actions.raceSync.syncRaceResultsAndScore,
-          {
-            raceId: race._id,
-          }
+          { raceId: race._id }
         );
-
-        if (syncResult.success) {
-          results.racesSynced++;
-        } else {
-          results.errors.push(
-            `Race ${race.name} (${race._id}): ${syncResult.message}`
-          );
-        }
-
-        results.racesProcessed++;
-
-        // Small delay to avoid rate limiting
-        await new Promise((resolve) => setTimeout(resolve, 1000));
+        if (result.success) racesSynced++;
+        else errors.push(`${race.name}: ${result.message}`);
       } catch (error) {
-        const errorMessage =
-          error instanceof Error ? error.message : "Unknown error";
-        results.errors.push(`Race ${race._id}: ${errorMessage}`);
-        results.racesProcessed++;
+        errors.push(`${race.name}: ${errorText(error)}`);
       }
     }
 
-    // Recalculate scores for races with existing results
-    // This ensures scores are up to date even if scoring config changed or there were errors
-    for (const race of racesWithResults) {
-      try {
-        // Get the season for this race
-        const season = await ctx.runQuery(api.queries.seasons.getSeasonById, {
-          seasonId: race.seasonId,
-        });
-
-        if (!season) {
-          continue;
-        }
-
-        // Get all rooms for this season
-        const rooms = await ctx.runQuery(api.queries.rooms.getRoomsBySeason, {
-          seasonId: race.seasonId,
-        });
-
-        // Recalculate scores for each room
-        for (const room of rooms) {
-          try {
-            await ctx.runMutation(
-              internal.mutations.raceScoring.applyScoringForRoom,
-              {
-                roomId: room._id,
-                raceId: race._id,
-              }
-            );
-            results.scoresRecalculated++;
-          } catch (error) {
-            // If scoring fails, it might be because there are no predictions
-            // or results aren't complete yet - that's okay, just log and continue
-            const errorMessage =
-              error instanceof Error ? error.message : "Unknown error";
-            // Only log if it's not a "no predictions" type error
-            if (
-              !errorMessage.includes("not found") &&
-              !errorMessage.includes("not available")
-            ) {
-              results.errors.push(
-                `Score recalculation failed for Room ${room._id}, Race ${race._id}: ${errorMessage}`
-              );
-            }
-          }
-        }
-
-        // Small delay to avoid rate limiting
-        await new Promise((resolve) => setTimeout(resolve, 500));
-      } catch (error) {
-        const errorMessage =
-          error instanceof Error ? error.message : "Unknown error";
-        results.errors.push(`Race ${race._id}: ${errorMessage}`);
-      }
-    }
-
-    const cooldownNote =
-      results.racesSkippedCooldown > 0
-        ? ` (${results.racesSkippedCooldown} recent race(s) skipped — waiting for results API; try again later or sync manually from the room)`
-        : "";
-
-    return {
-      success: true,
-      message: `Processed ${results.racesProcessed} races, synced ${results.racesSynced}, recalculated scores for ${results.scoresRecalculated} room-race combinations${cooldownNote}`,
-      ...results,
-    };
+    if (errors.length > 0) console.warn("Results sync:", errors.join("; "));
+    return { racesSynced, errors };
   },
 });
+
+/**
+ * Cron entry point (see crons.js). Fetches results again for a week after
+ * each race. updateRaceResults rescores the rooms if anything changed.
+ */
+export const recheckRecentResults = internalAction({
+  args: {},
+  handler: async (ctx) => {
+    const races = await ctx.runQuery(
+      internal.queries.races.getRecentlyFinishedRaces,
+      {}
+    );
+
+    let racesChanged = 0;
+    const errors: string[] = [];
+
+    for (const race of races) {
+      if (!race.hasResults) continue;
+
+      try {
+        const result = await ctx.runAction(
+          internal.actions.f1Connect.updateRaceResultsFromF1Connect,
+          { raceId: race._id }
+        );
+        if (result.resultsChanged) {
+          racesChanged++;
+          console.log(`Results changed for ${race.name}, scores updated`);
+        }
+      } catch (error) {
+        errors.push(`${race.name}: ${errorText(error)}`);
+      }
+    }
+
+    if (errors.length > 0) console.warn("Results recheck:", errors.join("; "));
+    return { racesChanged, errors };
+  },
+});
+
+function errorText(error: unknown): string {
+  return error instanceof Error ? error.message : "Unknown error";
+}

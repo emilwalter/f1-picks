@@ -15,6 +15,7 @@ import type * as driversCache from "../driversCache.js";
 import type * as lib_applyRoomRaceScoring from "../lib/applyRoomRaceScoring.js";
 import type * as lib_jolpica from "../lib/jolpica.js";
 import type * as lib_lockout from "../lib/lockout.js";
+import type * as lib_raceResults from "../lib/raceResults.js";
 import type * as lib_raceRules from "../lib/raceRules.js";
 import type * as lib_scheduleSync from "../lib/scheduleSync.js";
 import type * as lib_scoring from "../lib/scoring.js";
@@ -51,6 +52,7 @@ declare const fullApi: ApiFromModules<{
   "lib/applyRoomRaceScoring": typeof lib_applyRoomRaceScoring;
   "lib/jolpica": typeof lib_jolpica;
   "lib/lockout": typeof lib_lockout;
+  "lib/raceResults": typeof lib_raceResults;
   "lib/raceRules": typeof lib_raceRules;
   "lib/scheduleSync": typeof lib_scheduleSync;
   "lib/scoring": typeof lib_scoring;

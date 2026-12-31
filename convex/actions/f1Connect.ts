@@ -27,8 +27,9 @@ import {
  * say "F1Connect" so the app's callers stay unchanged.
  *
  * Jolpica allows about 4 requests a second and 500 an hour per client. The
- * hourly results cron makes three requests per unsynced race and the 6-hourly
- * calendar cron one, well inside that.
+ * hourly results cron makes three requests per unsynced race, the daily recheck
+ * three per race in its first week and the 6-hourly calendar cron one, well
+ * inside that.
  */
 
 /** GET a Jolpica endpoint, e.g. `2026/races`, and return its MRData body. */
@@ -101,30 +102,16 @@ type SeasonSyncResult = {
  */
 async function syncSeason(
   ctx: ActionCtx,
-  year: number
+  year: number,
+  races: RaceData[]
 ): Promise<SeasonSyncResult> {
-  // Validate year range (F1 started 1950, allow future seasons)
-  const minYear = 1950;
-  const maxYear = 2030;
-  if (year < minYear || year > maxYear) {
-    throw new Error(`Year must be between ${minYear} and ${maxYear}.`);
-  }
-
-  // Fetch before touching the database, so a year upstream doesn't have yet
-  // doesn't leave an empty season behind.
-  const races = await fetchSeasonSchedule(year);
-
-  if (races.length === 0) {
-    throw new Error(`No races found for year ${year}`);
-  }
-
   let season: Doc<"seasons"> | null = await ctx.runQuery(
     api.queries.seasons.getSeasonByYear,
     { year }
   );
 
   if (!season) {
-    await ctx.runMutation(api.mutations.seasons.createSeason, {
+    await ctx.runMutation(internal.mutations.seasons.createSeason, {
       year,
       totalRaces: 0, // Will be updated after fetching races
       currentRound: 0,
@@ -157,14 +144,17 @@ async function syncSeason(
   }
 
   for (const race of plan.creates) {
-    await ctx.runMutation(api.mutations.races.createRace, {
+    await ctx.runMutation(internal.mutations.races.createRace, {
       seasonId: season._id,
       ...race,
     });
   }
 
   for (const patch of plan.updates) {
-    await ctx.runMutation(api.mutations.races.updateRaceFromSchedule, patch);
+    await ctx.runMutation(
+      internal.mutations.races.updateRaceFromSchedule,
+      patch
+    );
   }
 
   const scheduleState = async (
@@ -228,7 +218,7 @@ async function syncSeason(
   }
 
   // Update season with total races
-  await ctx.runMutation(api.mutations.seasons.updateSeason, {
+  await ctx.runMutation(internal.mutations.seasons.updateSeason, {
     seasonId: season._id,
     totalRaces: races.length,
     currentRound: 1,
@@ -257,19 +247,41 @@ export const syncSeasonFromF1Connect = action({
   args: {
     year: v.number(),
   },
-  handler: async (ctx, args): Promise<SeasonSyncResult> =>
-    syncSeason(ctx, args.year),
+  handler: async (ctx, args): Promise<SeasonSyncResult> => {
+    // Validate year range (F1 started 1950, allow future seasons)
+    const minYear = 1950;
+    const maxYear = 2030;
+    if (args.year < minYear || args.year > maxYear) {
+      throw new Error(`Year must be between ${minYear} and ${maxYear}.`);
+    }
+
+    // Fetch before touching the database, so a year upstream doesn't have yet
+    // doesn't leave an empty season behind.
+    const races = await fetchSeasonSchedule(args.year);
+    if (races.length === 0) {
+      throw new Error(`Jolpica has not published a ${args.year} calendar yet.`);
+    }
+    return syncSeason(ctx, args.year, races);
+  },
 });
 
 /**
  * Cron entry point (see crons.js). Keeps the current season in step with
  * Jolpica without anyone pressing Sync, so races added, moved or dropped
- * mid-season show up on their own.
+ * mid-season show up on their own. In January the new calendar may not be
+ * published yet; this waits for it and then creates the season.
  */
 export const syncCurrentSeasonSchedule = internalAction({
   args: {},
-  handler: async (ctx): Promise<SeasonSyncResult> =>
-    syncSeason(ctx, new Date().getUTCFullYear()),
+  handler: async (ctx): Promise<SeasonSyncResult | null> => {
+    const year = new Date().getUTCFullYear();
+    const races = await fetchSeasonSchedule(year);
+    if (races.length === 0) {
+      console.log(`Jolpica has not published a ${year} calendar yet`);
+      return null;
+    }
+    return syncSeason(ctx, year, races);
+  },
 });
 
 /**
@@ -277,11 +289,18 @@ export const syncCurrentSeasonSchedule = internalAction({
  * Endpoint: /{year}/{round}/results, with the round resolved from the live
  * calendar because upstream round numbers are not stable.
  */
-export const updateRaceResultsFromF1Connect = action({
+export const updateRaceResultsFromF1Connect = internalAction({
   args: {
     raceId: v.id("races"),
   },
-  handler: async (ctx, args) => {
+  handler: async (
+    ctx,
+    args
+  ): Promise<{
+    raceId: Id<"races">;
+    resultsUpdated: boolean;
+    resultsChanged: boolean;
+  }> => {
     const race = await ctx.runQuery(api.queries.races.getRaceById, {
       raceId: args.raceId,
     });
@@ -315,7 +334,7 @@ export const updateRaceResultsFromF1Connect = action({
 
     if (scheduleEntry.raceId && race.apiRaceId !== scheduleEntry.raceId) {
       // Remember the stable identifier so later syncs skip the circuit match.
-      await ctx.runMutation(api.mutations.races.updateRaceFromSchedule, {
+      await ctx.runMutation(internal.mutations.races.updateRaceFromSchedule, {
         raceId: race._id,
         apiRaceId: scheduleEntry.raceId,
       });
@@ -372,12 +391,12 @@ export const updateRaceResultsFromF1Connect = action({
       throw new Error("No classified finishers in Jolpica results.");
     }
 
-    await ctx.runMutation(api.mutations.races.updateRaceResults, {
-      raceId: args.raceId,
-      officialResults,
-    });
+    const resultsChanged: boolean = await ctx.runMutation(
+      internal.mutations.races.updateRaceResults,
+      { raceId: args.raceId, officialResults }
+    );
 
-    return { raceId: args.raceId, resultsUpdated: true };
+    return { raceId: args.raceId, resultsUpdated: true, resultsChanged };
   },
 });
 

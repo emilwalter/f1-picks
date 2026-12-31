@@ -1,6 +1,8 @@
 import { internalMutation, mutation } from "../_generated/server";
 import { v } from "convex/values";
 import type { Doc } from "../_generated/dataModel";
+import { applyScoringForRoomRace } from "../lib/applyRoomRaceScoring";
+import { sameOfficialResults } from "../lib/raceResults";
 
 const sessionTimesValidator = v.object({
   fp1: v.optional(v.object({ start: v.number(), end: v.number() })),
@@ -13,7 +15,7 @@ const sessionTimesValidator = v.object({
 /**
  * Create a new race
  */
-export const createRace = mutation({
+export const createRace = internalMutation({
   args: {
     seasonId: v.id("seasons"),
     round: v.number(),
@@ -44,23 +46,6 @@ export const createRace = mutation({
 });
 
 /**
- * Update session times for a race
- */
-export const updateSessionTimes = mutation({
-  args: {
-    raceId: v.id("races"),
-    sessionTimes: sessionTimesValidator,
-  },
-  handler: async (ctx, args) => {
-    await ctx.db.patch(args.raceId, {
-      sessionTimes: args.sessionTimes,
-      updatedAt: Date.now(),
-    });
-    return args.raceId;
-  },
-});
-
-/**
  * Patch schedule metadata on an existing race from the upstream calendar.
  *
  * The season sync used to be insert-only, so when f1api.dev changed a race
@@ -68,7 +53,7 @@ export const updateSessionTimes = mutation({
  * forever. Only the fields passed here are written, so callers send just the
  * drift they detected.
  */
-export const updateRaceFromSchedule = mutation({
+export const updateRaceFromSchedule = internalMutation({
   args: {
     raceId: v.id("races"),
     apiRaceId: v.optional(v.string()),
@@ -174,9 +159,11 @@ export const updateScheduleState = internalMutation({
 });
 
 /**
- * Update race results
+ * Store official results and rescore every room in the season, in one
+ * transaction. Does nothing when the results are the ones we already have.
+ * Returns whether they changed.
  */
-export const updateRaceResults = mutation({
+export const updateRaceResults = internalMutation({
   args: {
     raceId: v.id("races"),
     officialResults: v.object({
@@ -193,10 +180,29 @@ export const updateRaceResults = mutation({
     }),
   },
   handler: async (ctx, args) => {
+    const race = await ctx.db.get(args.raceId);
+    if (!race) {
+      throw new Error("Race not found");
+    }
+    if (sameOfficialResults(race.officialResults, args.officialResults)) {
+      return false;
+    }
+
     await ctx.db.patch(args.raceId, {
       officialResults: args.officialResults,
       updatedAt: Date.now(),
     });
-    return args.raceId;
+
+    const rooms = await ctx.db
+      .query("rooms")
+      .withIndex("by_season", (q) => q.eq("seasonId", race.seasonId))
+      .collect();
+    for (const room of rooms) {
+      await applyScoringForRoomRace(ctx, {
+        roomId: room._id,
+        raceId: args.raceId,
+      });
+    }
+    return true;
   },
 });

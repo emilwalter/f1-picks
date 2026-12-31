@@ -1,11 +1,12 @@
 import type { MutationCtx } from "../_generated/server";
-import type { Id } from "../_generated/dataModel";
+import type { Doc, Id } from "../_generated/dataModel";
 import { calculateScore } from "./scoring";
 import { bestBlackjackSum, blackjackHand, isRuleActive } from "./raceRules";
 
 /**
  * Recompute and upsert score rows for every prediction in a room for one race.
- * Used by scheduled sync and host-triggered recalculation.
+ * Nothing rescores on a timer, so call this whenever something a score depends
+ * on changes: results, picks, race rules or the room's scoring settings.
  */
 export async function applyScoringForRoomRace(
   ctx: MutationCtx,
@@ -35,9 +36,10 @@ export async function applyScoringForRoomRace(
 
   const predictions = await ctx.db
     .query("predictions")
-    .withIndex("by_room", (q) => q.eq("roomId", args.roomId))
-    .collect()
-    .then((preds) => preds.filter((p) => p.raceId === args.raceId));
+    .withIndex("by_room_race_user", (q) =>
+      q.eq("roomId", args.roomId).eq("raceId", args.raceId)
+    )
+    .collect();
 
   const now = Date.now();
   let scoresCreated = 0;
@@ -110,4 +112,32 @@ export async function applyScoringForRoomRace(
     scoresUpdated,
     totalPredictions: predictions.length,
   };
+}
+
+/** Rescore every race with official results in a room. */
+export async function rescoreRoom(
+  ctx: MutationCtx,
+  room: Doc<"rooms">
+): Promise<{
+  racesProcessed: number;
+  scoresCreated: number;
+  scoresUpdated: number;
+}> {
+  const races = await ctx.db
+    .query("races")
+    .withIndex("by_season", (q) => q.eq("seasonId", room.seasonId))
+    .collect();
+
+  const totals = { racesProcessed: 0, scoresCreated: 0, scoresUpdated: 0 };
+  for (const race of races) {
+    if (!race.officialResults) continue;
+    const result = await applyScoringForRoomRace(ctx, {
+      roomId: room._id,
+      raceId: race._id,
+    });
+    totals.racesProcessed++;
+    totals.scoresCreated += result.scoresCreated;
+    totals.scoresUpdated += result.scoresUpdated;
+  }
+  return totals;
 }
