@@ -1,7 +1,9 @@
 import { mutation } from "../_generated/server";
 import { v } from "convex/values";
+import type { Id } from "../_generated/dataModel";
 import { ensureUser } from "../lib/userHelpers";
 import { isLocked } from "../lib/lockout";
+import { applyScoringForRoomRace } from "../lib/applyRoomRaceScoring";
 import {
   BLACKJACK_PICKS,
   predictionExtrasValidator,
@@ -110,6 +112,7 @@ export const submitPrediction = mutation({
       .first();
 
     const now = Date.now();
+    let predictionId: Id<"predictions">;
 
     if (existingPrediction) {
       // Update existing prediction
@@ -121,10 +124,10 @@ export const submitPrediction = mutation({
         extras: args.prediction.extras,
         updatedAt: now,
       });
-      return existingPrediction._id;
+      predictionId = existingPrediction._id;
     } else {
       // Create new prediction
-      const predictionId = await ctx.db.insert("predictions", {
+      predictionId = await ctx.db.insert("predictions", {
         roomId: args.roomId,
         raceId: args.raceId,
         userId: user._id,
@@ -136,8 +139,16 @@ export const submitPrediction = mutation({
         submittedAt: now,
         updatedAt: now,
       });
-      return predictionId;
     }
+
+    // Only reachable during a host unlock window after results synced.
+    if (race.officialResults) {
+      await applyScoringForRoomRace(ctx, {
+        roomId: args.roomId,
+        raceId: args.raceId,
+      });
+    }
+    return predictionId;
   },
 });
 
@@ -222,6 +233,14 @@ export const updatePrediction = mutation({
       extras: args.prediction.extras,
       updatedAt: Date.now(),
     });
+
+    // Only reachable during a host unlock window after results synced.
+    if (race.officialResults) {
+      await applyScoringForRoomRace(ctx, {
+        roomId: prediction.roomId,
+        raceId: prediction.raceId,
+      });
+    }
 
     return args.predictionId;
   },

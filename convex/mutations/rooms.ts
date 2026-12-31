@@ -1,6 +1,8 @@
 import { mutation } from "../_generated/server";
 import { v } from "convex/values";
+import type { Doc } from "../_generated/dataModel";
 import { ensureUser } from "../lib/userHelpers";
+import { rescoreRoom } from "../lib/applyRoomRaceScoring";
 
 /**
  * Create a new prediction room for a season
@@ -243,9 +245,30 @@ export const updateRoom = mutation({
 
     await ctx.db.patch(args.roomId, updates);
 
+    // The settings dialog always sends scoringConfig, so check it changed.
+    if (
+      args.scoringConfig !== undefined &&
+      !sameScoringConfig(room.scoringConfig, args.scoringConfig)
+    ) {
+      await rescoreRoom(ctx, room);
+    }
+
     return args.roomId;
   },
 });
+
+type ScoringConfig = Doc<"rooms">["scoringConfig"];
+
+function sameScoringConfig(a: ScoringConfig, b: ScoringConfig): boolean {
+  return (
+    a.positionPoints.length === b.positionPoints.length &&
+    a.positionPoints.every((points, i) => points === b.positionPoints[i]) &&
+    a.fastestLapPoints === b.fastestLapPoints &&
+    a.polePositionPoints === b.polePositionPoints &&
+    (a.dnfCorrectMultiplier ?? 0) === (b.dnfCorrectMultiplier ?? 0) &&
+    a.dnfPenalty === b.dnfPenalty
+  );
+}
 
 /**
  * Archive a room (season ended, room is archived)

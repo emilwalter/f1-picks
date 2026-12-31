@@ -1,6 +1,9 @@
 import { internalMutation, mutation } from "../_generated/server";
 import { v } from "convex/values";
-import { applyScoringForRoomRace } from "../lib/applyRoomRaceScoring";
+import {
+  applyScoringForRoomRace,
+  rescoreRoom,
+} from "../lib/applyRoomRaceScoring";
 
 /**
  * Internal mutation to apply scoring for a room and race
@@ -18,7 +21,7 @@ export const applyScoringForRoom = internalMutation({
 
 /**
  * Re-run scoring for every race in this room that already has official results.
- * Host-only. Use after changing scoring rules (e.g. DNF bonuses) so the leaderboard updates.
+ * Host-only. Saving new scoring settings already does this; the button is a manual fallback.
  */
 export const recalculateRoomScores = mutation({
   args: {
@@ -47,31 +50,6 @@ export const recalculateRoomScores = mutation({
       throw new Error("Only the host can recalculate scores");
     }
 
-    const races = await ctx.db
-      .query("races")
-      .withIndex("by_season", (q) => q.eq("seasonId", room.seasonId))
-      .collect();
-
-    const withResults = races.filter((r) => r.officialResults !== undefined);
-    let racesProcessed = 0;
-    let scoresCreated = 0;
-    let scoresUpdated = 0;
-
-    for (const race of withResults) {
-      const result = await applyScoringForRoomRace(ctx, {
-        roomId: args.roomId,
-        raceId: race._id,
-      });
-      racesProcessed++;
-      scoresCreated += result.scoresCreated;
-      scoresUpdated += result.scoresUpdated;
-    }
-
-    return {
-      roomId: args.roomId,
-      racesProcessed,
-      scoresCreated,
-      scoresUpdated,
-    };
+    return { roomId: args.roomId, ...(await rescoreRoom(ctx, room)) };
   },
 });

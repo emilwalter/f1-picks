@@ -1,19 +1,27 @@
 import { cronJobs } from "convex/server";
 import { internal } from "./_generated/api";
 
-/**
- * Scheduled function to automatically sync race results and apply scoring
- * Runs every hour to check for completed races
+/*
+ * These run all year on Convex's free plan (1 GB of database I/O a month), so
+ * keep the work per run small. Scores are only rewritten when something they
+ * depend on changes, never on a timer.
  */
 const crons = cronJobs();
 
-// Run every hour to check for completed races
+// Fetch results for races that just finished. Reads nothing between races.
 crons.interval(
   "syncCompletedRaces",
   {
     minutes: 60, // Run every 60 minutes (hourly)
   },
   internal.actions.raceSync.syncCompletedRaces
+);
+
+// Pick up stewards' penalties that land after the results were first stored.
+crons.interval(
+  "recheckRecentResults",
+  { hours: 24 },
+  internal.actions.raceSync.recheckRecentResults
 );
 
 // Keep the current season in step with Jolpica: races it adds, moves or

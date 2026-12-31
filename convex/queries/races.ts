@@ -1,4 +1,4 @@
-import { query, type QueryCtx } from "../_generated/server";
+import { internalQuery, query, type QueryCtx } from "../_generated/server";
 import { v } from "convex/values";
 import type { Doc, Id } from "../_generated/dataModel";
 
@@ -87,43 +87,33 @@ export const getCurrentSeason = query({
 });
 
 /**
- * Get completed races that don't have results yet
- * Used by scheduled functions to sync results
+ * How long after a race the crons keep fetching its results. Races before
+ * Mexico 2026 store f1api.dev's driver numbers, which differ from Jolpica's,
+ * so old races must never be fetched again.
  */
-export const getCompletedRacesWithoutResults = query({
+const RESULTS_WINDOW_MS = 7 * 24 * 60 * 60 * 1000;
+
+/** Races that started within RESULTS_WINDOW_MS, for the results crons. */
+export const getRecentlyFinishedRaces = internalQuery({
   args: {},
   handler: async (ctx) => {
     const now = Date.now();
-    // Get races that have passed (date < now) but don't have officialResults
     const races = await ctx.db
       .query("races")
-      .withIndex("by_date", (q) => q.lt("date", now))
+      .withIndex("by_date", (q) =>
+        q.gte("date", now - RESULTS_WINDOW_MS).lt("date", now)
+      )
       .collect();
 
-    // Missing results, or corrupt / legacy sync (officialResults set but empty positions[]).
-    // Cancelled races are excluded: they will never have results, so retrying
-    // them every hour only fills the sync report with errors.
-    return races.filter(
-      (race) => race.status !== "cancelled" && !hasOfficialStandings(race)
-    );
-  },
-});
-
-/**
- * Get completed races that have results but may need score recalculation
- * Used by scheduled functions to ensure scores are up to date
- */
-export const getCompletedRacesWithResults = query({
-  args: {},
-  handler: async (ctx) => {
-    const now = Date.now();
-    // Get races that have passed (date < now) and have officialResults
-    const races = await ctx.db
-      .query("races")
-      .withIndex("by_date", (q) => q.lt("date", now))
-      .collect();
-
-    return races.filter((race) => hasOfficialStandings(race));
+    // Cancelled races will never have results.
+    return races
+      .filter((race) => race.status !== "cancelled")
+      .map((race) => ({
+        _id: race._id,
+        name: race.name,
+        date: race.date,
+        hasResults: hasOfficialStandings(race),
+      }));
   },
 });
 

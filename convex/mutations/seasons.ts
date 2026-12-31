@@ -1,10 +1,10 @@
-import { mutation } from "../_generated/server";
+import { internalMutation } from "../_generated/server";
 import { v } from "convex/values";
 
 /**
  * Create a new season
  */
-export const createSeason = mutation({
+export const createSeason = internalMutation({
   args: {
     year: v.number(),
     totalRaces: v.number(),
@@ -25,7 +25,7 @@ export const createSeason = mutation({
 /**
  * Update a season
  */
-export const updateSeason = mutation({
+export const updateSeason = internalMutation({
   args: {
     seasonId: v.id("seasons"),
     totalRaces: v.optional(v.number()),
