@@ -91,6 +91,7 @@ export default defineSchema({
     updatedAt: v.number(),
   })
     .index("by_season", ["seasonId"])
+    .index("by_season_date", ["seasonId", "date"])
     .index("by_season_round", ["seasonId", "round"])
     .index("by_date", ["date"]),
 
