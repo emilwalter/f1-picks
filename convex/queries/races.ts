@@ -26,15 +26,15 @@ export const getUpcomingRaces = query({
   },
   handler: async (ctx, args) => {
     const now = Date.now();
-    const races = await ctx.db
+    const upcoming = ctx.db
       .query("races")
       .withIndex("by_date", (q) => q.gte("date", now))
-      .order("asc")
-      .collect();
+      .order("asc");
 
-    // Apply limit if provided
-    const slice = args.limit ? races.slice(0, args.limit) : races;
-    return await Promise.all(slice.map((r) => raceWithSeasonYear(ctx, r)));
+    const races = args.limit
+      ? await upcoming.take(args.limit)
+      : await upcoming.collect();
+    return await Promise.all(races.map((r) => raceWithSeasonYear(ctx, r)));
   },
 });
 
@@ -137,6 +137,24 @@ export const getSeasonRacesWithOfficialResults = query({
   },
 });
 
+/** Walks back from now and stops at the first race with results. */
+async function latestRaceWithResults(
+  ctx: QueryCtx,
+  seasonId: Id<"seasons">,
+  now: number
+): Promise<Doc<"races"> | null> {
+  const newestFirst = ctx.db
+    .query("races")
+    .withIndex("by_season_date", (q) =>
+      q.eq("seasonId", seasonId).lt("date", now)
+    )
+    .order("desc");
+  for await (const race of newestFirst) {
+    if (hasOfficialStandings(race)) return race;
+  }
+  return null;
+}
+
 /**
  * Most recent completed race with official results across the user's active rooms.
  * One dashboard row: picks globally latest by date among all rooms the user is in.
@@ -166,22 +184,22 @@ export const getDashboardLatestCompletedRace = query({
       race: Doc<"races">;
     } | null = null;
 
-    for (const room of activeRooms) {
-      const races = await ctx.db
-        .query("races")
-        .withIndex("by_season", (q) => q.eq("seasonId", room.seasonId))
-        .collect();
+    const now = Date.now();
+    const latestBySeason = new Map<Id<"seasons">, Doc<"races"> | null>();
 
-      for (const race of races) {
-        if (!hasOfficialStandings(race)) continue;
-        if (!best || race.date > best.date) {
-          best = {
-            date: race.date,
-            roomId: room._id,
-            roomName: room.name,
-            race,
-          };
-        }
+    for (const room of activeRooms) {
+      let race = latestBySeason.get(room.seasonId);
+      if (race === undefined) {
+        race = await latestRaceWithResults(ctx, room.seasonId, now);
+        latestBySeason.set(room.seasonId, race);
+      }
+      if (race && (!best || race.date > best.date)) {
+        best = {
+          date: race.date,
+          roomId: room._id,
+          roomName: room.name,
+          race,
+        };
       }
     }
 

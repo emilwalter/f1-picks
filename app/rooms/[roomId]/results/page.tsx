@@ -4,7 +4,7 @@ import { useState, useEffect } from "react";
 import { useParams, useSearchParams } from "next/navigation";
 import { useQuery, useAction } from "convex/react";
 import { api } from "@/convex/_generated/api";
-import { useRoom } from "@/hooks/use-room";
+import { useRoomBasics } from "@/hooks/use-room-basics";
 import type { Doc, Id } from "@/convex/_generated/dataModel";
 import { RoomLeaderboard } from "@/components/room/room-leaderboard";
 import { YourPicksBreakdown } from "@/components/room/your-picks-breakdown";
@@ -38,16 +38,25 @@ export default function RoomResultsPage() {
   const {
     room,
     season,
-    leaderboard,
-    currentUser,
-    userPredictions,
     participants,
-    isLoading,
-  } = useRoom(roomId, raceId || undefined);
+    isLoading: isLoadingRoom,
+  } = useRoomBasics(roomId);
+  const currentUser = useQuery(api.queries.auth.getCurrentUser);
+  const leaderboard = useQuery(api.queries.leaderboard.getRoomLeaderboard, {
+    roomId,
+  });
+  const isLoading =
+    isLoadingRoom || currentUser === undefined || leaderboard === undefined;
 
+  const userPrediction = useQuery(
+    api.queries.predictions.getUserPrediction,
+    currentUser && raceId ? { roomId, raceId, userId: currentUser._id } : "skip"
+  );
+
+  // Only the race picker lists the season's races.
   const racesWithResults = useQuery(
     api.queries.races.getSeasonRacesWithOfficialResults,
-    room ? { seasonId: room.seasonId } : "skip"
+    room && !raceId ? { seasonId: room.seasonId } : "skip"
   );
 
   const race = useQuery(
@@ -220,17 +229,6 @@ export default function RoomResultsPage() {
   }
 
   /* ── Full race results view ── */
-  const allRaces = racesWithResults || [];
-  const currentRaceIndex = allRaces.findIndex((r) => r._id === raceId);
-  const raceRoundNum = race
-    ? currentRaceIndex >= 0
-      ? currentRaceIndex + 1
-      : null
-    : null;
-
-  // Compute user prediction accuracy for this race
-  const userPrediction = userPredictions?.find((p) => p.raceId === raceId);
-  const userPredictionsLoading = userPredictions === undefined;
   const userRaceEntry = raceLeaderboard?.find(
     (e) => e.userId === currentUser?._id
   );
@@ -271,7 +269,7 @@ export default function RoomResultsPage() {
                 </span>
                 <span className="font-display text-[10px] font-semibold uppercase tracking-widest text-paddock-cyan">
                   {race.circuit}
-                  {raceRoundNum ? ` · Round ${raceRoundNum}` : ""}
+                  {race ? ` · Round ${race.round}` : ""}
                 </span>
               </div>
               <h1 className="font-display text-4xl font-black uppercase tracking-tighter text-paddock-on md:text-5xl lg:text-6xl">
@@ -334,10 +332,8 @@ export default function RoomResultsPage() {
       {currentUser && race?.officialResults && (
         <PickQualityPanel
           className="mb-8"
-          isLoading={userPredictionsLoading}
-          prediction={
-            userPredictionsLoading ? undefined : (userPrediction ?? null)
-          }
+          isLoading={userPrediction === undefined}
+          prediction={userPrediction}
           officialResults={race.officialResults}
           scoreBreakdown={userRaceEntry?.breakdown ?? null}
         />

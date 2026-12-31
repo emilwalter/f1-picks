@@ -52,9 +52,10 @@ export const getRoomRacePredictions = query({
   handler: async (ctx, args) => {
     const predictions = await ctx.db
       .query("predictions")
-      .withIndex("by_room", (q) => q.eq("roomId", args.roomId))
-      .collect()
-      .then((preds) => preds.filter((p) => p.raceId === args.raceId));
+      .withIndex("by_room_race_user", (q) =>
+        q.eq("roomId", args.roomId).eq("raceId", args.raceId)
+      )
+      .collect();
 
     // Fetch user details for each prediction
     const predictionsWithUsers = await Promise.all(

@@ -1,7 +1,7 @@
 "use client";
 
 import { useParams } from "next/navigation";
-import { useRoom } from "@/hooks/use-room";
+import { useRoomBasics } from "@/hooks/use-room-basics";
 import type { Id } from "@/convex/_generated/dataModel";
 import { RoomParticipants } from "@/components/room/room-participants";
 import Link from "next/link";
@@ -10,7 +10,7 @@ import { Users } from "lucide-react";
 export default function ParticipantsPage() {
   const params = useParams();
   const roomId = params.roomId as Id<"rooms">;
-  const { room, season, participants, isLoading } = useRoom(roomId);
+  const { room, season, participants, isLoading } = useRoomBasics(roomId);
 
   if (isLoading) {
     return (

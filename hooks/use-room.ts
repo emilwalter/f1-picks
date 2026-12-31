@@ -3,78 +3,41 @@
 import { useQuery } from "convex/react";
 import { api } from "@/convex/_generated/api";
 import type { Id } from "@/convex/_generated/dataModel";
+import { useRoomBasics } from "@/hooks/use-room-basics";
 
 /**
- * Custom hook that combines multiple Convex queries for room view
- * Returns room, season, races, participants, leaderboard, and user predictions
+ * Everything the room overview page shows, including every race in the season
+ * and all of the user's picks. Other pages should use useRoomBasics.
  */
-export function useRoom(roomId: Id<"rooms">, raceId?: Id<"races">) {
-  const room = useQuery(api.queries.rooms.getRoom, { roomId });
-  const participants = useQuery(api.queries.rooms.getRoomParticipants, {
-    roomId,
-  });
+export function useRoom(roomId: Id<"rooms">) {
+  const { room, season, participants, isLoading } = useRoomBasics(roomId);
   const leaderboard = useQuery(api.queries.leaderboard.getRoomLeaderboard, {
     roomId,
   });
   const currentUser = useQuery(api.queries.auth.getCurrentUser);
 
-  // Get season details if room exists
-  const season = useQuery(
-    api.queries.seasons.getSeasonById,
-    room ? { seasonId: room.seasonId } : "skip"
-  );
-
-  // Get all races for the season
   const races = useQuery(
     api.queries.races.getRacesBySeason,
     room ? { seasonId: room.seasonId } : "skip"
   );
 
-  // Get specific race if raceId provided
-  const selectedRace = useQuery(
-    api.queries.races.getRaceById,
-    raceId ? { raceId } : "skip"
-  );
-
-  // Get current user's prediction for a specific race if raceId provided
-  const userPrediction = useQuery(
-    api.queries.predictions.getUserPrediction,
-    currentUser && room && raceId
-      ? {
-          roomId,
-          raceId,
-          userId: currentUser._id,
-        }
-      : "skip"
-  );
-
-  // Get all user predictions for the room (across all races)
   const userPredictions = useQuery(
     api.queries.predictions.getUserRoomPredictions,
-    currentUser && room
-      ? {
-          roomId,
-          userId: currentUser._id,
-        }
-      : "skip"
+    currentUser && room ? { roomId, userId: currentUser._id } : "skip"
   );
 
   return {
     room,
     season,
     races,
-    selectedRace: selectedRace || undefined,
     participants,
     leaderboard,
     currentUser,
-    userPrediction,
     userPredictions,
     isLoading:
-      room === undefined ||
-      participants === undefined ||
+      isLoading ||
       leaderboard === undefined ||
       currentUser === undefined ||
-      races === undefined ||
-      (room && season === undefined),
+      races === undefined,
   };
 }
